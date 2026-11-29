@@ -4,6 +4,37 @@ import tab.log as task_log
 from util import GlobalStatusInstance, TaskLogEntry
 
 
+def test_sync_task_status_reads_log_once_and_preserves_tail_windows(monkeypatch, tmp_path):
+    log_file = tmp_path / "running.log"
+    payment_url = "https://example.com/payment"
+    log_file.write_bytes(
+        f"{task_log.TASK_STOPPED_MARKER}\nPAYMENT_QR_URL={payment_url}\n".encode()
+        + b"x" * task_log.TASK_STATUS_LOG_BYTES
+        + f"\n{task_log.TASK_COMPLETED_MARKER}\n".encode()
+    )
+    entry = TaskLogEntry(
+        title="running",
+        mode="终端",
+        log_file=str(log_file),
+        created_at=1,
+        pid=111,
+        status=task_log.TASK_STATUS_RUNNING,
+    )
+    opened_files = []
+
+    def track_open(path, mode):
+        opened_files.append(path)
+        return open(path, mode)
+
+    monkeypatch.setattr(task_log, "open", track_open, raising=False)
+    monkeypatch.setattr(GlobalStatusInstance, "task_logs", [entry])
+
+    assert task_log.sync_task_statuses() == [entry]
+    assert opened_files == [str(log_file)]
+    assert entry.status == task_log.TASK_STATUS_COMPLETED
+    assert entry.payment_qr_url == payment_url
+
+
 def test_is_task_running_treats_posix_zombie_as_stopped(monkeypatch):
     monkeypatch.setattr(task_log.os.path, "exists", lambda _path: False)
 

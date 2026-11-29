@@ -19,6 +19,9 @@ TASK_STATUS_RUNNING = "运行中"
 TASK_STATUS_STOPPED = "已主动结束"
 TASK_STATUS_COMPLETED = "已完成"
 TASK_STATUS_EXITED = "已结束"
+TASK_STATUS_LOG_BYTES = 8192
+PAYMENT_LOG_BYTES = 16384
+PAYMENT_QR_MARKER = "PAYMENT_QR_URL="
 OPEN_PAYMENT_URLS_JS = """
 (payload) => {
     if (!payload) {
@@ -304,17 +307,19 @@ def terminate_task(pid: int) -> str:
 def sync_task_statuses() -> list:
     entries = GlobalStatusInstance.get_task_logs()
     for entry in entries:
-        payment_qr_url = extract_payment_qr_url(entry.log_file)
+        log_tail = _read_task_log_tail(entry.log_file)
+        payment_qr_url = _extract_payment_qr_url(log_tail)
         if payment_qr_url:
             entry.payment_qr_url = payment_qr_url
         if not entry.pid:
             continue
         if entry.status == TASK_STATUS_STOPPED:
             continue
-        if log_contains_marker(entry.log_file, TASK_STOPPED_MARKER):
+        status_tail = log_tail[-TASK_STATUS_LOG_BYTES:].decode("utf-8", errors="replace")
+        if TASK_STOPPED_MARKER in status_tail:
             GlobalStatusInstance.update_task_log_status(entry.pid, TASK_STATUS_STOPPED)
             continue
-        if log_contains_marker(entry.log_file, TASK_COMPLETED_MARKER):
+        if TASK_COMPLETED_MARKER in status_tail:
             GlobalStatusInstance.update_task_log_status(
                 entry.pid, TASK_STATUS_COMPLETED
             )
@@ -330,32 +335,22 @@ def visible_task_entries():
     return sync_task_statuses()
 
 
-def log_contains_marker(log_file: str, marker: str) -> bool:
+def _read_task_log_tail(log_file: str) -> bytes:
     try:
         with open(log_file, "rb") as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
-            handle.seek(max(0, size - 8192))
-            content = handle.read().decode("utf-8", errors="replace")
-        return marker in content
+            handle.seek(max(0, size - PAYMENT_LOG_BYTES))
+            return handle.read(min(size, PAYMENT_LOG_BYTES))
     except OSError:
-        return False
+        return b""
 
 
-def extract_payment_qr_url(log_file: str) -> str | None:
-    try:
-        with open(log_file, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            handle.seek(max(0, size - 16384))
-            content = handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return None
-
-    marker = "PAYMENT_QR_URL="
+def _extract_payment_qr_url(log_tail: bytes) -> str | None:
+    content = log_tail.decode("utf-8", errors="replace")
     for line in reversed(content.splitlines()):
-        if marker in line:
-            return line.split(marker, 1)[1].strip()
+        if PAYMENT_QR_MARKER in line:
+            return line.split(PAYMENT_QR_MARKER, 1)[1].strip()
     return None
 
 
